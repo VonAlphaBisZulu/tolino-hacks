@@ -1,0 +1,26 @@
+{
+  "inbox": {
+    "url": "https://inbox.example.org",
+    "password": "the upload password of your server"
+  },
+  "ssh": {
+    "port": 2222,
+    "autostart": false,
+    "idle_minutes": 20,
+    "password_login": true,
+    "authorized_keys": [
+      "ssh-ed25519 AAAA... you@laptop"
+    ]
+  },
+  "tunnel": {
+    "host": "example.org",
+    "port": 22,
+    "user": "you",
+    "host_key": "",
+    "remote_port": 2223,
+    "local_port": 2224,
+    "key_file": "tolino_client_key",
+    "autostart": false,
+    "idle_minutes": 60
+  }
+}

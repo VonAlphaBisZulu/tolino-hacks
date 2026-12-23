@@ -1,10 +1,11 @@
-*.o
+build/
 *.so
 dropbearmulti
 update.tar
-dot-adds.zip
-nh.c
-NickelHook.h
+__pycache__/
+# personal files
+tolino-hacks.json
+tolino-restore.json
 authorized_keys
 tolino_client_key*
 .env

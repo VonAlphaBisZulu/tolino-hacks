@@ -1,0 +1,11 @@
+/* The library is preloaded into nickel, so anything it exports overrides
+   nickel's own functions. Export only what must be visible. */
+{
+  global:
+    nm_hook_*;
+    NickelHook;
+    close;
+    ioctl;
+  local:
+    *;
+};

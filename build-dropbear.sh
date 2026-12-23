@@ -48,6 +48,7 @@ fi
 rm -f test_crypt.c
 
 wget -q "$URL"
+echo "e78936dffc395f2e0db099321d6be659190966b99712b55c530dd0a1822e0a5e  dropbear-${VERSION}.tar.bz2" | sha256sum -c -
 tar xjf "dropbear-${VERSION}.tar.bz2"
 cd "dropbear-${VERSION}"
 
