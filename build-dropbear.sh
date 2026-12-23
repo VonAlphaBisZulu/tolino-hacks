@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cross-compile Dropbear SSH for ARM (static, with password auth)
 # Requires: arm-linux-gnueabihf-gcc
-set -e
+set -eo pipefail
 
 VERSION="2024.86"
 URL="https://matt.ucc.asn.au/dropbear/releases/dropbear-${VERSION}.tar.bz2"
@@ -9,7 +9,7 @@ URL="https://matt.ucc.asn.au/dropbear/releases/dropbear-${VERSION}.tar.bz2"
 echo "=== Building Dropbear ${VERSION} for ARM ==="
 
 WORKDIR=$(mktemp -d)
-trap "rm -rf $WORKDIR" EXIT
+trap 'rm -rf "$WORKDIR"' EXIT
 cd "$WORKDIR"
 
 # Ensure cross-compile libcrypt is available (needed for password auth)
@@ -41,6 +41,7 @@ rm -f test_crypt.c
 HAS_PASSWD=1
 echo '#include <crypt.h>' > test_crypt.c
 echo 'int main(){ crypt("",""); return 0; }' >> test_crypt.c
+# shellcheck disable=SC2086  # flags are meant to be split
 if ! arm-linux-gnueabihf-gcc -static $EXTRA_CFLAGS $EXTRA_LDFLAGS test_crypt.c -lcrypt -o /dev/null 2>/dev/null; then
     echo "WARNING: libcrypt unavailable — password auth disabled (key-only)"
     HAS_PASSWD=0
@@ -64,7 +65,7 @@ fi
     CC=arm-linux-gnueabihf-gcc LDFLAGS="-static $EXTRA_LDFLAGS" CFLAGS="-Os $EXTRA_CFLAGS" \
     2>&1 | tail -3
 
-make PROGRAMS="dropbear dbclient dropbearkey scp" MULTI=1 STATIC=1 -j$(nproc) \
+make PROGRAMS="dropbear dbclient dropbearkey" MULTI=1 STATIC=1 -j"$(nproc)" \
     2>&1 | tail -3
 
 arm-linux-gnueabihf-strip dropbearmulti
