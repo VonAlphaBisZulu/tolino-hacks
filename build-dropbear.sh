@@ -3,6 +3,8 @@
 # Requires: arm-linux-gnueabihf-gcc
 set -eo pipefail
 
+DEST=$(realpath "${1:-$(dirname "$0")/dropbearmulti}")
+
 VERSION="2024.86"
 URL="https://matt.ucc.asn.au/dropbear/releases/dropbear-${VERSION}.tar.bz2"
 
@@ -70,15 +72,7 @@ make PROGRAMS="dropbear dbclient dropbearkey" MULTI=1 STATIC=1 -j"$(nproc)" \
 
 arm-linux-gnueabihf-strip dropbearmulti
 
-# Output
-if [ -n "$1" ]; then
-    cp dropbearmulti "$1"
-    echo "Saved to $1"
-else
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    cp dropbearmulti "$SCRIPT_DIR/dropbearmulti"
-    echo "Saved to $SCRIPT_DIR/dropbearmulti"
-fi
-
+cp dropbearmulti "$DEST"
+echo "Saved to $DEST"
 ls -lh dropbearmulti
 [ "$HAS_PASSWD" = "1" ] && echo "=== Done (password auth ENABLED) ===" || echo "=== Done (key-only, no password auth) ==="
