@@ -40,8 +40,8 @@ class Base(unittest.TestCase):
             "TH_ONBOARD": self.root + "/onboard", "TH_ADDS": self.root + "/onboard/.adds",
             "TH_ETC": self.root + "/etc", "TH_RUN": self.root + "/run",
             "TH_HOME": self.root + "/home", "TH_IFACE": "lo",
-            "TH_KEEPAWAKE": self.root + "/keepawake", "TH_SYNC": self.root + "/sync",
-            "TH_DROPBEAR": DROPBEAR,
+            "TH_KEEPAWAKE": self.root + "/keepawake", "TH_CONNECT": self.root + "/connect", "TH_SYNC": self.root + "/sync",
+            "TH_DROPBEAR": DROPBEAR, "TH_POWER": self.root + "/power",
         }
         for d in ("onboard/.adds", "etc", "run", "home"):
             os.makedirs(os.path.join(self.root, d))
@@ -406,6 +406,23 @@ class ServiceTests(Base):
         self.assertIn("ssh=0", s)
         self.assertIn("connected", s)
         self.assertTrue(os.path.exists(self.env["TH_KEEPAWAKE"]))
+
+    def set_battery(self, level, status):
+        os.makedirs(self.env["TH_POWER"] + "/bat", exist_ok=True)
+        for name, value in (("capacity", level), ("status", status)):
+            with open(f"{self.env['TH_POWER']}/bat/{name}", "w") as f:
+                f.write(f"{value}\n")
+
+    def test_low_battery_turns_the_tunnel_off(self):
+        self.start_sshd()
+        self.set_battery(12, "Charging")
+        self.cli("tunnel", "start")
+        self.wait_state("stays on while charging")
+        self.wait_state("connected")
+        self.set_battery(12, "Discharging")
+        self.wait_state("tunnel_info=off, battery at 12%", 30)
+        self.assertIn("tunnel=0", self.cli("status"))
+        self.assertFalse(os.path.exists(self.env["TH_KEEPAWAKE"]))
 
     def test_start_without_server(self):
         self.save(host="")

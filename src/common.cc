@@ -108,9 +108,10 @@ bool qt_ready() {
     return state > 0;
 }
 
-void qt_connect(const void *from, const char *signal, const void *to, const char *slot) {
+void qt_connect(const void *from, const char *signal, const void *to, const char *slot,
+                bool queued) {
     FakeConnection c = {nullptr};
-    fn_connect(&c, from, signal, to, slot, 0);
+    fn_connect(&c, from, signal, to, slot, queued ? 2 : 0);
 }
 
 void qt_call_later(const void *receiver, const char *slot) {

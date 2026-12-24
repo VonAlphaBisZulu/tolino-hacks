@@ -38,6 +38,37 @@ static bool pid_alive(const char *service) {
     return strstr(cmdline, want) != nullptr;
 }
 
+static std::string wifi_ip() {
+    std::string found;
+    struct ifaddrs *list = nullptr;
+    if (getifaddrs(&list) != 0) return found;
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        if (strcmp(i->ifa_name, "wlan0")) continue;
+        char ip[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, ip, sizeof(ip));
+        found = ip;
+    }
+    freeifaddrs(list);
+    return found;
+}
+
+// Nickel switches WiFi off when idle. Ask it to join a known network again,
+// without its dialogs. Returns false if WiFi is already up.
+bool connect_wifi() {
+    if (!wifi_ip().empty()) return false;
+    typedef void *(*instance_t)();
+    static instance_t instance = (instance_t)dlsym(RTLD_DEFAULT,
+        "_ZN23WirelessWorkflowManager14sharedInstanceEv");
+    static void_fn_t connect = (void_fn_t)dlsym(RTLD_DEFAULT,
+        "_ZN23WirelessWorkflowManager23connectWirelessSilentlyEv");
+    void *manager = instance && connect ? instance() : nullptr;
+    if (!manager) return false;
+    dbglog("wifi: connecting");
+    connect(manager);
+    return true;
+}
+
 static std::string state_now() {
     std::string s = pid_alive("ssh") ? "ssh " : "";
     if (pid_alive("tunnel")) {
@@ -49,17 +80,7 @@ static std::string state_now() {
             fclose(f);
         }
     }
-    struct ifaddrs *list = nullptr;
-    if (getifaddrs(&list) == 0) {
-        for (struct ifaddrs *i = list; i; i = i->ifa_next) {
-            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
-            if (strcmp(i->ifa_name, "wlan0")) continue;
-            char ip[INET_ADDRSTRLEN] = {0};
-            inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, ip, sizeof(ip));
-            s += ip;
-        }
-        freeifaddrs(list);
-    }
+    s += wifi_ip();
     return s;
 }
 
@@ -229,13 +250,14 @@ void show_panel(void *parent) {
         if (result != 1) return;
 
         auto tapped = [&](int i) { return fn_isChecked(rows[i].tracker); };
+        if ((tapped(SSH) && !ssh) || (tapped(TUNNEL) && !tunnel)) connect_wifi();
         if (tapped(SSH))
             run_and_report(parent, ssh ? "ssh stop" : "ssh start", "SSH");
         if (tapped(TUNNEL))
             run_and_report(parent, tunnel ? "tunnel stop" : "tunnel start", "Remote Access");
         if (tapped(INBOX)) pull_inbox(parent);
         if (tapped(LIBRARY)) library_sync_later();
-        if (tapped(WIFI)) run_and_report(parent, "wifi-reconnect", "WiFi");
+        if (tapped(WIFI) && !connect_wifi()) run_and_report(parent, "wifi-reconnect", "WiFi");
         if (tapped(BACKUP)) run_and_report(parent, "backup", "Backup");
     }
 }

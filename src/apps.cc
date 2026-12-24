@@ -6,6 +6,129 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// --- website apps ------------------------------------------------------------
+//
+// An app with a "url" in its manifest.json is a website. It gets its own entry
+// in the More menu and opens in nickel's regular browser. If the manifest has a
+// "reader" section, reader.js lays the site's pages out for e-paper there.
+
+static std::string read_file(const std::string &path) {
+    std::string out;
+    FILE *f = fopen(path.c_str(), "r");
+    if (!f) return out;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out.size() < 512 * 1024) out.append(buf, n);
+    fclose(f);
+    return out;
+}
+
+// First string value of a key. Enough for "name" and "url" near the top of a
+// manifest; escapes are not supported.
+static std::string json_string(const std::string &json, const char *key) {
+    size_t at = json.find(std::string("\"") + key + "\"");
+    if (at == std::string::npos) return "";
+    at = json.find_first_not_of(" \t\r\n", at + strlen(key) + 2);
+    if (at == std::string::npos || json[at] != ':') return "";
+    at = json.find_first_not_of(" \t\r\n", at + 1);
+    if (at == std::string::npos || json[at] != '"') return "";
+    size_t end = json.find('"', at + 1);
+    return end == std::string::npos ? "" : json.substr(at + 1, end - at - 1);
+}
+
+std::vector<Website> find_websites() {
+    std::vector<Website> found;
+    DIR *d = opendir(ADDS "/apps");
+    if (!d) return found;
+    while (struct dirent *de = readdir(d)) {
+        if (de->d_name[0] == '.') continue;
+        std::string dir = std::string(ADDS "/apps/") + de->d_name;
+        Website w;
+        w.manifest = read_file(dir + "/manifest.json");
+        w.url = json_string(w.manifest, "url");
+        if (w.url.compare(0, 8, "https://") != 0) continue;
+        w.name = json_string(w.manifest, "name");
+        w.window = json_string(w.manifest, "window");
+        if (w.name.empty()) w.name = de->d_name;
+        w.icon = access((dir + "/icon.png").c_str(), F_OK) == 0 ? dir + "/icon.png" : ADDS "/icons/website.png";
+        found.push_back(w);
+        if (found.size() == 4) break;
+    }
+    closedir(d);
+    return found;
+}
+
+// Like the "Web browser" entry in nickel's settings; connects WiFi first if
+// necessary. window: "page" (default) opens it like nickel's other pages,
+// "full" as a window over the whole screen, "popup" as a window with a border.
+void open_website(const std::string &address, const std::string &window) {
+    typedef void (*urlCtor_t)(FakeQUrl *);
+    typedef void (*setUrl_t)(FakeQUrl *, const void *, int);
+    typedef void (*open_t)(void *, bool, const FakeQUrl *, const FakeQString *, bool);
+    static urlCtor_t urlCtor = (urlCtor_t)dlsym(RTLD_DEFAULT, "_ZN4QUrlC1Ev");
+    static setUrl_t setUrl = (setUrl_t)dlsym(RTLD_DEFAULT, "_ZN4QUrl6setUrlERK7QStringNS_11ParsingModeE");
+    static addW_t managerCtor = (addW_t)dlsym(RTLD_DEFAULT, "_ZN22BrowserWorkflowManagerC1EP7QObject");
+    static open_t openBrowser = (open_t)dlsym(RTLD_DEFAULT,
+        "_ZN22BrowserWorkflowManager11openBrowserEbRK4QUrlRK7QStringb");
+    static void *manager = nullptr;
+    if (!urlCtor || !setUrl || !managerCtor || !openBrowser) {
+        dbglog("websites: no browser on this firmware");
+        return;
+    }
+    if (!manager) {
+        manager = fn_new(256);
+        memset(manager, 0, 256);
+        managerCtor(manager, nullptr);
+    }
+    QStr text(address);
+    FakeQUrl url = {nullptr};
+    urlCtor(&url);
+    setUrl(&url, text.get(), 0);
+    STACK_QS(none, u"");
+    bool full = window == "full", popup = window == "popup";
+    dbglog("websites: opening %s (%s)", address.c_str(), full ? "full" : popup ? "popup" : "page");
+    openBrowser(manager, full || popup, &url, &none, full);
+}
+
+// Leaves the browser page the way nickel does: take its controller off the stack.
+void close_website() {
+    typedef void *(*get_t)();
+    typedef void *(*top_t)(void *);
+    static get_t instance = (get_t)dlsym(RTLD_DEFAULT, "_ZN20MainWindowController14sharedInstanceEv");
+    static top_t top = (top_t)dlsym(RTLD_DEFAULT, "_ZN20MainWindowController13topControllerEv");
+    static addW_t pop = (addW_t)dlsym(RTLD_DEFAULT, "_ZN20MainWindowController3popEP18AbstractController");
+    void *mwc = instance && top && pop ? instance() : nullptr;
+    void *controller = mwc ? top(mwc) : nullptr;
+    dbglog("websites: closing, controller=%p", controller);
+    if (controller) pop(mwc, controller);
+}
+
+// Installs reader.js once per website app. Each copy only acts on its own site.
+void add_reader_scripts(void *page) {
+    typedef void *(*scripts_t)(void *);
+    typedef void (*setInt_t)(void *, unsigned int);
+    scripts_t scripts = (scripts_t)dlsym(RTLD_DEFAULT, "_ZN14QWebEnginePage7scriptsEv");
+    void_fn_t ctor = (void_fn_t)dlsym(RTLD_DEFAULT, "_ZN16QWebEngineScriptC1Ev");
+    setQS_t setSource = (setQS_t)dlsym(RTLD_DEFAULT, "_ZN16QWebEngineScript13setSourceCodeERK7QString");
+    setInt_t setPoint = (setInt_t)dlsym(RTLD_DEFAULT, "_ZN16QWebEngineScript17setInjectionPointENS_14InjectionPointE");
+    setInt_t setWorld = (setInt_t)dlsym(RTLD_DEFAULT, "_ZN16QWebEngineScript10setWorldIdEj");
+    addW_t insert = (addW_t)dlsym(RTLD_DEFAULT, "_ZN26QWebEngineScriptCollection6insertERK16QWebEngineScript");
+    if (!page || !scripts || !ctor || !setSource || !setPoint || !setWorld || !insert) return;
+    std::string reader = read_file(ADDS "/apps/launcher/reader.js");
+    if (reader.empty()) return;
+    for (const Website &w : find_websites()) {
+        if (w.manifest.find("\"reader\"") == std::string::npos) continue;
+        QStr source("(() => {\nconst APP = " + w.manifest + ";\n" + reader + "\n})();");
+        void *script[4] = {nullptr};   // one shared pointer; the rest is spare
+        ctor(script);
+        setSource(script, source.get());
+        setPoint(script, 2);           // DocumentCreation
+        setWorld(script, 1);           // ApplicationWorld: separate from the site's scripts
+        insert(scripts(page), script);
+        dbglog("websites: reader for %s", w.name.c_str());
+    }
+}
+
 // Show a single web app full-screen in a frameless QDialog hosting a
 // QWebEngineView. The HTML inside is responsible for its own chrome
 // (header, X close, etc.). Closing happens when the page calls
@@ -139,7 +262,7 @@ static void show_webapp(void *parent, const char *index_path,
         view = fn_new(131072);
         if (!view) return;
         fn_viewCtor(view, nullptr);
-        wrapper = view;
+            wrapper = view;
         dbglog("apps: fallback raw QWebEngineView=%p", view);
     }
 
@@ -182,11 +305,9 @@ static void show_webapp(void *parent, const char *index_path,
                 // QWebEngineSettings::WebAttribute enum values (Qt 6.5):
                 //   6 = LocalContentCanAccessRemoteUrls
                 //   9 = LocalContentCanAccessFileUrls
-                //  22 = AllowRunningInsecureContent
                 fn_settingsAttr(settings, 6,  true);
                 fn_settingsAttr(settings, 9,  true);
-                fn_settingsAttr(settings, 22, true);
-                dbglog("apps: enabled remote/file/insecure access on page");
+                dbglog("apps: enabled remote/file access on page");
             }
         }
     }
@@ -390,7 +511,6 @@ static bool try_show_launcher_embedded(const char *idx_path) {
             if (settings) {
                 fn_settAtt(settings, 6,  true);
                 fn_settAtt(settings, 9,  true);
-                fn_settAtt(settings, 22, true);
             }
         }
     }

@@ -4,7 +4,9 @@ Remote access, a book inbox and small HTML apps for Tolino and Kobo e-readers
 with firmware 5 (Qt 6). Tested on a Tolino Shine Color (same hardware as the
 Kobo Clara Colour) with firmware 5.18.279364.
 
-It adds two entries to the **More** ("Mehr") menu:
+<img src="docs/more-menu.png" width="300" alt="The More menu with the new entries Tolino Hacks, Apps and Example News"> <img src="docs/panel.png" width="300" alt="The Tolino Hacks panel">
+
+It adds these entries to the **More** ("Mehr") menu:
 
 - **Tolino Hacks**
   - **SSH in this WiFi**: SSH server for devices in the same network. The panel
@@ -16,9 +18,23 @@ It adds two entries to the **More** ("Mehr") menu:
   - **Save Backup**: one file with settings, WiFi networks, shop login and
     library, to use after a factory reset.
 - **Apps**: HTML apps from `.adds/apps/<name>/index.html`.
+- **Website apps**: a website as its own menu entry, laid out for e-paper, see
+  [below](#website-apps).
 
-While SSH or Remote Access is on, the device stays awake and online. Both turn
-themselves off when nobody has been logged in for a while.
+### Staying awake and online
+
+While SSH or Remote Access is ticked, WiFi stays on and the device does not go
+into deep sleep. The power button and the sleep cover still show the sleep
+screen and turn the light off, but the connection stays up behind it. If WiFi
+drops, the device joins again by itself.
+
+This uses more battery, so both turn themselves off:
+
+- after 20 minutes (SSH) or 60 minutes (Remote Access) without a login; a
+  charging device keeps Remote Access on
+- when the battery reaches 15 % and the device is not charging
+
+After that the device sleeps as usual. The panel shows why it was turned off.
 
 ## Install
 
@@ -53,7 +69,7 @@ older versions is taken over. Leave out whatever you do not need;
 | `tunnel.local_port` | Used on the device only | 2224 |
 | `tunnel.key_file` | Key the device logs in with, created if missing | tolino_client_key |
 | `ssh.autostart`, `tunnel.autostart` | Start when the device starts | false |
-| `ssh.idle_minutes`, `tunnel.idle_minutes` | Turn off after this time without a login, 0 = never | 20, 60 |
+| `ssh.idle_minutes`, `tunnel.idle_minutes` | Turn off after this many minutes without a login, 0 = no limit | 20, 60 |
 
 ### Remote Access
 
@@ -83,6 +99,32 @@ Any HTTPS server that checks the header `x-tolino-password` and offers:
 | `GET /inbox/list` | `{"files": [{"name": "a.epub", "md5": "..."}]}` |
 | `GET /inbox/fetch/<name>` | the file |
 | `DELETE /inbox/item/<name>` | removes it |
+
+### Website apps
+
+A website gets its own entry in the More menu and opens in the device's regular
+browser. Put this into `.adds/apps/<name>/manifest.json` (up to four, `https`
+only) and restart:
+
+```json
+{
+  "name": "Example News",
+  "url": "https://news.example.org/",
+  "reader": {
+    "hosts": ["news.example.org"],
+    "article": "\\.html$",
+    "sections": [["Politics", "/politics/"], ["Science", "/science/"]]
+  }
+}
+```
+
+With `reader`, pages are laid out as plain text to tap through, without
+scrolling: tap the right or left side, or swipe. Lists have a bar for that at
+the bottom. It only rearranges what the site delivers to you and stores nothing;
+log in as usual in the browser. `article` is a pattern for article addresses.
+Optional: `loginCookies` (names that mean "logged in"), `paywall`, `body`, `remove` (CSS selectors), `login` (address),
+`lang`, `text` (labels). `window` next to `url` is `page` (default), `full` or
+`popup`, depending on how the browser should open. `icon.png` next to the manifest is used in the menu.
 
 ## After a factory reset
 

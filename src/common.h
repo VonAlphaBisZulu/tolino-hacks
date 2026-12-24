@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <stddef.h>
 #include <string>
+#include <vector>
 
 #define ADDS "/mnt/onboard/.adds"
 
@@ -68,7 +69,8 @@ extern menuItemCtor_t fn_miCtor;
 extern setQS_t        fn_miSetText;
 extern void_fn_t      fn_miRegGest;
 bool qt_ready();
-void qt_connect(const void *from, const char *signal, const void *to, const char *slot);
+void qt_connect(const void *from, const char *signal, const void *to, const char *slot,
+                bool queued = false);
 void qt_call_later(const void *receiver, const char *slot);  // safe from any thread
 
 // epdc.cc: display refresh mode while an app is on screen
@@ -79,7 +81,13 @@ bool epdc_fast_mode();
 void epdc_full_refresh();
 
 // apps.cc, panel.cc
+struct Website { std::string name, url, icon, window, manifest; };
+std::vector<Website> find_websites();
+void open_website(const std::string &url, const std::string &window);
+void close_website();
+void add_reader_scripts(void *page);  // page: a QWebEnginePage
 void show_apps_launcher(void *parent);
 void show_panel(void *parent);
 void panel_watch();                   // called regularly by the poll thread
-void library_sync_later();
+bool connect_wifi();                  // false if already connected
+bool library_sync_later();            // false if nickel is not ready yet

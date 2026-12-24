@@ -11,6 +11,7 @@ user partition into books.
 """
 import base64
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -36,8 +37,11 @@ DROPBEAR = os.environ.get("TH_DROPBEAR", ADDS + "/dropbearmulti")
 CONFIG = ADDS + "/tolino-hacks.json"
 LEGACY_ENV = ADDS + "/.env"
 KEEPAWAKE = os.environ.get("TH_KEEPAWAKE", "/tmp/tolinom-keepawake")
+CONNECT_TRIGGER = os.environ.get("TH_CONNECT", "/tmp/tolinom-connect-wifi")
 SYNC_TRIGGER = os.environ.get("TH_SYNC", "/tmp/tolinom-sync-request")
 WAKE_NAME = "tolino-hacks"
+POWER = os.environ.get("TH_POWER", "/sys/class/power_supply")
+LOW_BATTERY = 15
 
 KOBO = ONBOARD + "/.kobo"
 BACKUP = ADDS + "/tolino-restore.json"
@@ -426,6 +430,19 @@ def explain(stderr):
 
 # --- supervisor --------------------------------------------------------------
 
+def battery():
+    """Charge in percent and whether it is charging; (100, False) if unknown."""
+    level, charging = 100, False
+    for path in glob.glob(POWER + "/*/capacity"):
+        with contextlib.suppress(OSError, ValueError):
+            level = int(open(path).read())
+            charging = open(os.path.dirname(path) + "/status").read().strip() in ("Charging", "Full")
+    for path in glob.glob(POWER + "/*_ac/online"):      # plugged in but full
+        with contextlib.suppress(OSError):
+            charging = charging or open(path).read().strip() == "1"
+    return level, charging
+
+
 class Stop(Exception):
     pass
 
@@ -443,6 +460,9 @@ def supervise(name):
     connected_at = retry_at = 0.0
     delay = 5
     last_used = time.monotonic()
+    next_scan = 0.0
+    offline = 0
+    reason_off = ""
     try:
         keep_awake()
         keys = install_authorized_keys(cfg)
@@ -474,6 +494,7 @@ def supervise(name):
                     retry_at = now + delay
                 if client is None and now >= retry_at:
                     if wifi_ip():
+                        offline = 0
                         errlog = open(RUN + "/dbclient.err", "w+b")
                         client = subprocess.Popen(tunnel_command(cfg), stderr=errlog,
                                                   stdin=subprocess.DEVNULL,
@@ -481,6 +502,10 @@ def supervise(name):
                                                   env={**os.environ, "HOME": HOME})
                         started = now
                     else:
+                        # Nickel does not rejoin by itself.
+                        offline += 1
+                        if offline % 6 == 1:
+                            rejoin_wifi()
                         set_state(name, "waiting for WiFi")
                         retry_at = now + 5
                 # dbclient has no "ready" signal. With ExitOnForwardFailure it
@@ -490,14 +515,27 @@ def supervise(name):
                         connected_at = now
                         last_used = now
                         set_state(name, "connected")
-            if len(server_processes(port)) > 1:
-                last_used = now
+            if now >= next_scan:        # reads all of /proc, so not every round
+                next_scan = now + 15
+                if len(server_processes(port)) > 1:
+                    last_used = now
+                if client is not None and not wifi_ip():
+                    client.terminate()      # do not wait for its own timeout
+                # Staying awake costs nothing while charging. Only for the
+                # tunnel: it takes keys, SSH may accept a password.
+                level, charging = battery()
+                if charging and name == "tunnel":
+                    last_used = now
+                if level <= LOW_BATTERY and not charging:
+                    reason_off = f"off, battery at {level}%"
             idle = section["idle_minutes"]
             if idle > 0 and now - last_used > idle * 60:
-                log(f"{name}: idle for {idle} min, stopping")
+                reason_off = f"off, not used for {idle} min"
+            if reason_off:
+                log(f"{name}: {reason_off}")
                 break
             keep_awake_refresh(now)
-            time.sleep(1)
+            time.sleep(2)
     except Stop:
         pass
     finally:
@@ -511,7 +549,7 @@ def supervise(name):
         for pid in server_processes(port):
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
-        set_state(name, "")
+        set_state(name, reason_off)      # shown in the menu
         with contextlib.suppress(OSError):
             os.unlink(pid_file(name))
         allow_sleep(name)
@@ -676,6 +714,24 @@ def inbox_clear(cfg):
 
 # --- WiFi --------------------------------------------------------------------
 
+def rejoin_wifi():
+    """Back to a known network after nickel has dropped the connection."""
+    def wpa(*args):
+        try:
+            return subprocess.run(["wpa_cli", "-i", IFACE, *args], capture_output=True,
+                                  text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    m = re.search(r"^wpa_state=(\S+)", wpa("status"), re.M)
+    if m:
+        log(f"wifi: offline ({m.group(1)}), rejoining")
+        wpa("reconnect")
+    else:
+        # The radio is off: only nickel can start it properly.
+        log("wifi: off, asking nickel to connect")
+        open(CONNECT_TRIGGER, "w").close()
+
+
 def wifi_reconnect():
     def run(*cmd):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -828,10 +884,21 @@ def restore():
 
 # --- status for the menu -----------------------------------------------------
 
+def time_limit(section, name):
+    if section["idle_minutes"] <= 0:
+        return ""
+    if name == "tunnel" and battery()[1]:
+        return "|stays on while charging"
+    return f"|turns off after {section['idle_minutes']} min without login"
+
+
 def status():
     """key=value lines for the menu; '|' marks a line break in a label."""
     out = {"ssh": 0, "tunnel": 0, "ssh_info": "off", "tunnel_info": "off",
            "inbox": 0, "error": "", "backup_info": "never saved"}
+    for name in ("ssh", "tunnel"):
+        if get_state(name).startswith("off"):       # it says why
+            out[name + "_info"] = get_state(name)
     with contextlib.suppress(OSError):
         saved = time.localtime(os.path.getmtime(BACKUP))
         out["backup_info"] = "last saved " + time.strftime("%d.%m.%Y %H:%M", saved)
@@ -848,11 +915,13 @@ def status():
         info = f"ssh -p {cfg['ssh']['port']} root@{ip}" if ip else "on, waiting for WiFi"
         if cfg["ssh"]["password_login"] and ip:
             info += f"|Password: {ssh_password()}"
+        info += time_limit(cfg["ssh"], "ssh")
         out["ssh_info"] = info
     t = cfg["tunnel"]
     if supervisor_pid("tunnel"):
         out["tunnel"] = 1
         out["tunnel_info"] = f"{t['host']}, port {t['remote_port']}|{get_state('tunnel') or 'starting'}"
+        out["tunnel_info"] += time_limit(t, "tunnel")
     elif not t["host"] or not t["user"]:
         out["tunnel_info"] = "no server set in tolino-hacks.json"
     if ip and cfg["inbox"]["url"] and cfg["inbox"]["password"]:
